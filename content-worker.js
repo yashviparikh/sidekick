@@ -417,11 +417,23 @@ if (!document.getElementById("sidekick-panel")) {
     dlDrop.style.display = "none";
 
     [["txt", "txt", " .txt"], ["docx", "docx", " .doc (Word)"]].forEach(([iconName, fmt, label]) => {
-      const it = mk("div", "sk-dd-item");
-      it.append(svgIcon(iconName), label);
-      it.addEventListener("click", () => { downloadNotebook(nb, fmt); dlDrop.style.display = "none"; });
-      dlDrop.appendChild(it);
+    const it = mk("div", "sk-dd-item");
+    it.append(svgIcon(iconName), label);
+    it.addEventListener("click", async () => {
+      dlDrop.style.display = "none";
+      if (fmt === "docx" && notesHaveImages(nb)) {
+        const orig = dlBtn.innerHTML;
+        dlBtn.disabled = true;
+        dlBtn.innerHTML = "";
+        dlBtn.append(svgIcon("download"), " …");
+        try { await downloadNotebook(nb, fmt); }
+        finally { dlBtn.disabled = false; dlBtn.innerHTML = orig; }
+      } else {
+        downloadNotebook(nb, fmt);
+      }
     });
+    dlDrop.appendChild(it);
+  });
     dlBtn.addEventListener("click", e => { e.stopPropagation(); dlDrop.style.display = dlDrop.style.display === "none" ? "block" : "none"; });
     document.addEventListener("click", () => { dlDrop.style.display = "none"; }, { once: false });
     dlWrap.append(dlBtn, dlDrop);
@@ -1221,18 +1233,82 @@ if (!document.getElementById("sidekick-panel")) {
     }
   }, true);
 
-  function downloadNotebook(nb, fmt) {
-    const d = getData();
-    const notes = d.capturedItems.filter(n => n.notebookId === nb.id);
-    if (fmt === "txt") {
-      let txt = `${nb.name}\nExported: ${new Date().toLocaleString()}\n${"─".repeat(50)}\n\n`;
-      notes.forEach((n, i) => {
-        txt += `[${i+1}] ${n.type.toUpperCase()} · ${new Date(n.capturedAt).toLocaleString()}\n`;
-        txt += `${n.content}\nSource: ${n.sourceUrl}\n\n`;
+function isEmbeddableDataUrl(src) {
+  return typeof src === "string" && /^data:/i.test(src);
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function fetchImageViaBackground(url) {
+  return new Promise(resolve => {
+    if (!contextOk() || !(chrome.runtime && chrome.runtime.sendMessage)) { resolve(null); return; }
+    try {
+      chrome.runtime.sendMessage({ type: "SIDEKICK_FETCH_IMAGE", url }, response => {
+        if (chrome.runtime.lastError || !response || !response.dataUrl) resolve(null);
+        else resolve(response.dataUrl);
       });
-      triggerDL(new Blob([txt], { type: "text/plain" }), nb.name + ".txt");
-    } else {
-      let html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(nb.name)}</title>
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function fetchImageAsDataUrl(url) {
+  if (isEmbeddableDataUrl(url)) return url;
+
+  // Background script can bypass CORS for hosts in manifest permissions.
+  const viaBg = await fetchImageViaBackground(url);
+  if (viaBg) return viaBg;
+
+  // Fallback: direct fetch, only works if the image host sends CORS headers.
+  try {
+    const resp = await fetch(url, { mode: "cors", credentials: "omit" });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const blob = await resp.blob();
+    return await blobToDataUrl(blob);
+  } catch (err) {
+    console.warn("[Sidekick] Could not embed image for export, linking instead:", url, err);
+    return null;
+  }
+}
+
+function notesHaveImages(nb) {
+  const d = getData();
+  return d.capturedItems.some(n => n.notebookId === nb.id && n.type === "image");
+}
+
+async function downloadNotebook(nb, fmt) {
+  const d = getData();
+  const notes = d.capturedItems.filter(n => n.notebookId === nb.id);
+
+  if (fmt === "txt") {
+    let txt = `${nb.name}\nExported: ${new Date().toLocaleString()}\n${"─".repeat(50)}\n\n`;
+    notes.forEach((n, i) => {
+      txt += `[${i+1}] ${n.type.toUpperCase()} · ${new Date(n.capturedAt).toLocaleString()}\n`;
+      txt += `${n.content}\nSource: ${n.sourceUrl}\n\n`;
+    });
+    triggerDL(new Blob([txt], { type: "text/plain" }), nb.name + ".txt");
+    return;
+  }
+
+  // .doc export — embed images so they survive being opened outside the page.
+  const imageDataUrls = new Map();
+  const imageNotes = notes.filter(n => n.type === "image");
+  if (imageNotes.length) {
+    await Promise.all(imageNotes.map(async n => {
+      const dataUrl = await fetchImageAsDataUrl(n.content);
+      if (dataUrl) imageDataUrls.set(n.id, dataUrl);
+    }));
+  }
+
+  let html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(nb.name)}</title>
 <style>body{font-family:Arial,sans-serif;max-width:700px;margin:40px auto;color:#1e293b}
 h1{font-size:22px;border-bottom:2px solid #2f8fcf;padding-bottom:8px}
 .note{border:1px solid #bfe0fa;border-radius:8px;padding:14px;margin-bottom:16px;background:#ffffff}
@@ -1241,18 +1317,28 @@ h1{font-size:22px;border-bottom:2px solid #2f8fcf;padding-bottom:8px}
 .video{background:#b3daf7;color:#08395c}.iframe{background:#eaf6fd;color:#14587d}
 .meta{font-size:12px;color:#5b7a90;margin-bottom:6px}.content{font-size:14px;line-height:1.6;word-break:break-word}
 img{max-width:100%;max-height:200px;border-radius:4px;display:block;margin-top:8px}a{color:#2f8fcf}
+.img-fallback{font-size:12px;color:#8b2e2e;margin-top:6px}
 </style></head><body><h1>📓 ${esc(nb.name)}</h1>
 <p style="color:#5b7a90;font-size:13px">Exported ${new Date().toLocaleString()} · ${notes.length} note${notes.length!==1?"s":""}</p>`;
-      notes.forEach((n, i) => {
-        html += `<div class="note"><span class="tag ${n.type}">${n.type}</span>
-<div class="meta">#${i+1} · ${new Date(n.capturedAt).toLocaleString()}</div>
-<div class="content">${n.type==="image"?`<img src="${esc(n.content)}" alt="captured image">`:esc(n.content)}</div>
-<div style="margin-top:8px;font-size:11px;color:#5b7a90">Source: <a href="${esc(n.sourceUrl)}" target="_blank">${esc(n.sourceUrl)}</a></div></div>`;
-      });
-      html += "</body></html>";
-      triggerDL(new Blob([html], { type: "application/vnd.ms-word" }), nb.name + ".doc");
+
+  notes.forEach((n, i) => {
+    let contentHtml;
+    if (n.type === "image") {
+      const embedded = imageDataUrls.get(n.id);
+      contentHtml = embedded
+        ? `<img src="${esc(embedded)}" alt="captured image">`
+        : `<div class="img-fallback">⚠ Image could not be embedded — <a href="${esc(n.content)}" target="_blank">view original</a></div>`;
+    } else {
+      contentHtml = esc(n.content);
     }
-  }
+    html += `<div class="note"><span class="tag ${n.type}">${n.type}</span>
+<div class="meta">#${i+1} · ${new Date(n.capturedAt).toLocaleString()}</div>
+<div class="content">${contentHtml}</div>
+<div style="margin-top:8px;font-size:11px;color:#5b7a90">Source: <a href="${esc(n.sourceUrl)}" target="_blank">${esc(n.sourceUrl)}</a></div></div>`;
+  });
+  html += "</body></html>";
+  triggerDL(new Blob([html], { type: "application/vnd.ms-word" }), nb.name + ".doc");
+}
 
   function triggerDL(blob, name) {
     const a = mk("a"); a.href = URL.createObjectURL(blob); a.download = name;

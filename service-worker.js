@@ -64,3 +64,19 @@ async function disableOnSite(pattern, tabId) {
 
   chrome.tabs.sendMessage(tabId, { type: "SIDEKICK_DISABLE" }).catch(() => {});
 }
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "SIDEKICK_FETCH_IMAGE") {
+    fetch(msg.url)
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.blob(); })
+      .then(blob => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      }))
+      .then(dataUrl => sendResponse({ dataUrl }))
+      .catch(err => sendResponse({ error: String(err) }));
+    return true; // keep the message channel open for the async response
+  }
+});
