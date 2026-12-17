@@ -645,6 +645,125 @@ if (!document.getElementById("sidekick-panel")) {
         body.appendChild(readMore);
       }
     }
+    const commentWrap = mk("div");
+    commentWrap.style.cssText = `
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid #e5eef5;
+    `;
+
+    const commentDisplay = mk("div");
+    commentDisplay.style.cssText = `
+        font-size: 12px;
+        color: #5b7a90;
+        line-height: 1.45;
+        cursor: pointer;
+    `;
+
+    function renderComment() {
+        commentDisplay.innerHTML = "";
+
+        const comment = note.comment || "";
+
+        if (comment) {
+            const label = mk("span");
+            label.textContent = "💬 ";
+            commentDisplay.appendChild(label);
+
+            const text = mk("span");
+            text.textContent = comment;
+            commentDisplay.appendChild(text);
+        } else {
+            commentDisplay.textContent = "+ Add a comment";
+            commentDisplay.style.color = "#7a9bb0";
+        }
+    }
+
+    renderComment();
+    commentWrap.appendChild(commentDisplay);
+
+    commentDisplay.addEventListener("click", e => {
+        e.stopPropagation();
+
+        // Don't open another editor if one is already open
+        if (commentWrap.querySelector("textarea")) return;
+
+        commentDisplay.style.display = "none";
+
+        const editor = mk("div");
+
+        const textarea = mk("textarea");
+        textarea.value = note.comment || "";
+        textarea.placeholder = "Why did you save this?";
+        textarea.rows = 3;
+
+        Object.assign(textarea.style, {
+            width: "100%",
+            resize: "vertical",
+            border: "1px solid #bfe0fa",
+            borderRadius: "6px",
+            padding: "7px 8px",
+            fontSize: "12px",
+            lineHeight: "1.4",
+            color: "#1e293b",
+            background: "#ffffff",
+            outline: "none",
+            fontFamily: "inherit",
+            boxSizing: "border-box"
+        });
+
+        const actions = mk("div");
+        Object.assign(actions.style, {
+            display: "flex",
+            justifyContent: "flex-end",
+            gap: "5px",
+            marginTop: "5px"
+        });
+
+        const cancelBtn = mk("button", "sk-btn");
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.style.fontSize = "11px";
+
+        const saveBtn = mk("button", "sk-btn primary");
+        saveBtn.textContent = "Save";
+        saveBtn.style.fontSize = "11px";
+
+        actions.append(cancelBtn, saveBtn);
+        editor.append(textarea, actions);
+        commentWrap.appendChild(editor);
+
+        cancelBtn.addEventListener("click", e => {
+            e.stopPropagation();
+            editor.remove();
+            commentDisplay.style.display = "";
+        });
+
+        saveBtn.addEventListener("click", e => {
+            e.stopPropagation();
+
+            updateNoteComment(note, textarea.value);
+
+            editor.remove();
+            commentDisplay.style.display = "";
+            renderComment();
+        });
+
+        textarea.addEventListener("keydown", e => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                saveBtn.click();
+            }
+
+            if (e.key === "Escape") {
+                e.preventDefault();
+                cancelBtn.click();
+            }
+        });
+
+        textarea.focus();
+    });
+
+    body.appendChild(commentWrap);
 
     const src = mk("a"); src.href = note.sourceUrl; src.target = "_blank"; src.rel = "noopener noreferrer";
     Object.assign(src.style, { fontSize: "11px", color: "#5b7a90", display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textDecoration: "none" });
@@ -1075,13 +1194,41 @@ if (!document.getElementById("sidekick-panel")) {
 
   function saveCapturedData(payload) {
     const d = getData();
-    const item = { ...payload, id: uid(), notebookId: d.activeNotebookId, sourceUrl: location.href, capturedAt: now() };
+
+    const item = {
+        ...payload,
+        id: uid(),
+        notebookId: d.activeNotebookId,
+        sourceUrl: location.href,
+        capturedAt: now(),
+        comment: ""
+    };
+
     console.log("[Sidekick] Saving captured item:", item);
+
     d.capturedItems.push(item);
     setData(d);
     undoStack = [];
+
     if (currentView === "main") renderView("main");
+
     return item;
+  }
+
+  function updateNoteComment(note, comment) {
+    const d = getData();
+
+    const target = d.capturedItems.find(n => n.id === note.id);
+    if (!target) return;
+
+    target.comment = comment.trim();
+
+    setData(d);
+
+    // Update the object we are currently displaying as well
+    note.comment = target.comment;
+
+    renderView("main");
   }
 
   function deleteNote(note, nb) {
@@ -1290,11 +1437,32 @@ async function downloadNotebook(nb, fmt) {
 
   if (fmt === "txt") {
     let txt = `${nb.name}\nExported: ${new Date().toLocaleString()}\n${"─".repeat(50)}\n\n`;
+
     notes.forEach((n, i) => {
-      txt += `[${i+1}] ${n.type.toUpperCase()} · ${new Date(n.capturedAt).toLocaleString()}\n`;
-      txt += `${n.content}\nSource: ${n.sourceUrl}\n\n`;
+        txt += `[${i + 1}] ${n.type.toUpperCase()} · ${new Date(n.capturedAt).toLocaleString()}\n`;
+
+        if (n.type === "image") {
+            txt += `Image: ${n.content}\n`;
+        } else if (n.type === "video") {
+            txt += `Video: ${n.content}\n`;
+        } else {
+            txt += `${n.content}\n`;
+        }
+
+        txt += `Source: ${n.sourceUrl}\n`;
+
+        if (n.comment && n.comment.trim()) {
+            txt += `Comment: ${n.comment.trim()}\n`;
+        }
+
+        txt += `\n`;
     });
-    triggerDL(new Blob([txt], { type: "text/plain" }), nb.name + ".txt");
+
+    triggerDL(
+        new Blob([txt], { type: "text/plain" }),
+        nb.name + ".txt"
+    );
+
     return;
   }
 
@@ -1331,13 +1499,20 @@ img{max-width:100%;max-height:200px;border-radius:4px;display:block;margin-top:8
     } else {
       contentHtml = esc(n.content);
     }
+    const commentHtml = n.comment && n.comment.trim()
+      ? `<div style="margin-top:10px;padding:8px 10px;background:#f5f9fc;border-left:3px solid #2f8fcf;border-radius:4px;font-size:12px;color:#475569;">
+          <strong>💬 Comment:</strong> ${esc(n.comment)}
+        </div>`
+      : "";
+
     html += `<div class="note"><span class="tag ${n.type}">${n.type}</span>
-<div class="meta">#${i+1} · ${new Date(n.capturedAt).toLocaleString()}</div>
-<div class="content">${contentHtml}</div>
-<div style="margin-top:8px;font-size:11px;color:#5b7a90">Source: <a href="${esc(n.sourceUrl)}" target="_blank">${esc(n.sourceUrl)}</a></div></div>`;
-  });
-  html += "</body></html>";
-  triggerDL(new Blob([html], { type: "application/vnd.ms-word" }), nb.name + ".doc");
+    <div class="meta">#${i+1} · ${new Date(n.capturedAt).toLocaleString()}</div>
+    <div class="content">${contentHtml}</div>
+    ${commentHtml}
+    <div style="margin-top:8px;font-size:11px;color:#5b7a90">Source: <a href="${esc(n.sourceUrl)}" target="_blank">${esc(n.sourceUrl)}</a></div></div>`;  });
+    
+    html += "</body></html>";
+    triggerDL(new Blob([html], { type: "application/vnd.ms-word" }), nb.name + ".doc");
 }
 
   function triggerDL(blob, name) {
